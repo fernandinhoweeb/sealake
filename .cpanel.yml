@@ -1,0 +1,8 @@
+---
+deployment:
+  tasks:
+    - /bin/mkdir -p "$HOME/novo.sealake.com.br" "$HOME/novo.sealake.com.br/aluno" "$HOME/novo.sealake.com.br/fonts" "$HOME/novo.sealake.com.br/servicos"
+    - /bin/cp "$HOME/repositories/sealake/fundo.png" "$HOME/repositories/sealake/hero.webp" "$HOME/repositories/sealake/index.html" "$HOME/repositories/sealake/intranet.css" "$HOME/repositories/sealake/intranet.js" "$HOME/repositories/sealake/jetski.png" "$HOME/repositories/sealake/lancha.png" "$HOME/repositories/sealake/logo-sealake-branca.webp" "$HOME/repositories/sealake/logo-sealake-horizontal.webp" "$HOME/repositories/sealake/marina.webp" "$HOME/repositories/sealake/sealake-palette.css" "$HOME/novo.sealake.com.br/"
+    - /bin/cp "$HOME/repositories/sealake/aluno/banco-questoes.js" "$HOME/repositories/sealake/aluno/index.html" "$HOME/repositories/sealake/aluno/portal.js" "$HOME/novo.sealake.com.br/aluno/"
+    - /bin/cp "$HOME/repositories/sealake/fonts/Montserrat_400Regular.ttf" "$HOME/repositories/sealake/fonts/Montserrat_700Bold.ttf" "$HOME/repositories/sealake/fonts/OFL.txt" "$HOME/novo.sealake.com.br/fonts/"
+    - /bin/cp "$HOME/repositories/sealake/servicos/index.html" "$HOME/novo.sealake.com.br/servicos/"
