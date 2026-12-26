@@ -31,7 +31,7 @@ function temp_password(): string { return bin2hex(random_bytes(9)); }
 function roles(string $role): string { return ['admin'=>'Administrador','student'=>'Aluno','owner'=>'Proprietário'][$role] ?? 'Desconhecido'; }
 function query(PDO $db,string $sql,array $args=[]): PDOStatement { $q=$db->prepare($sql); $q->execute($args); return $q; }
 function page_start(string $title, ?array $user=null): void {
-    echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.esc($title).' | Sealake</title><link rel="stylesheet" href="../sealake-palette.css"><link rel="stylesheet" href="auth.css?v=2"></head><body><header class="top"><a href="/"><img src="../logo-sealake-horizontal.webp" alt="Sealake"></a>';
+    echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.esc($title).' | Sealake</title><link rel="stylesheet" href="../sealake-palette.css"><link rel="stylesheet" href="auth.css?v=3"></head><body><header class="top"><a href="/"><img src="../logo-sealake-horizontal.webp" alt="Sealake"></a>';
     if ($user) {
         echo '<nav><a href="/aluno/">Meu painel</a>';
         if ($user['role']==='admin') echo '<a href="/aluno/?view=student">Simulados</a>';
@@ -60,6 +60,7 @@ function boat_media_schema(PDO $db): void {
     try {
         $db->query('SELECT id FROM portal_boat_photos LIMIT 0');
         $db->query('SELECT event_id FROM portal_boat_conditions LIMIT 0');
+        $db->query('SELECT boat_id FROM portal_boat_profiles LIMIT 0');
         return;
     } catch (PDOException $e) {
         if ($e->getCode() !== '42S02') throw $e;
@@ -81,6 +82,43 @@ function boat_media_schema(PDO $db): void {
         condition_code ENUM('ok','attention','damaged') NOT NULL,
         FOREIGN KEY(event_id) REFERENCES portal_boat_events(id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $db->exec("CREATE TABLE IF NOT EXISTS portal_boat_profiles (
+        boat_id BIGINT UNSIGNED PRIMARY KEY,
+        photo_id BIGINT UNSIGNED NOT NULL,
+        FOREIGN KEY(boat_id) REFERENCES portal_boats(id),
+        FOREIGN KEY(photo_id) REFERENCES portal_boat_photos(id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+function boat_profile_field(string $label='Foto de perfil da embarcação (opcional)'): string {
+    return '<label class="wide photo-field">'.esc($label).'<input type="file" name="profile_photo[]" accept="image/jpeg,image/png,image/webp"><span>Uma foto para identificação no pátio; JPG, PNG ou WebP, até 5 MB.</span></label>';
+}
+function set_boat_profile(PDO $db,int $boat,int $photo): void {
+    if (!query($db,'SELECT id FROM portal_boat_photos WHERE id=? AND boat_id=? AND event_id IS NULL',[$photo,$boat])->fetch()) throw new InvalidArgumentException('Selecione uma foto da galeria desta embarcação.');
+    query($db,'INSERT INTO portal_boat_profiles(boat_id,photo_id) VALUES(?,?) ON DUPLICATE KEY UPDATE photo_id=VALUES(photo_id)',[$boat,$photo]);
+}
+function boat_profile_id(PDO $db,int $boat): ?int {
+    $id=query($db,'SELECT p.id FROM portal_boat_profiles bp JOIN portal_boat_photos p ON p.id=bp.photo_id AND p.boat_id=bp.boat_id WHERE bp.boat_id=? AND p.event_id IS NULL',[$boat])->fetchColumn();
+    if (!$id) $id=query($db,'SELECT id FROM portal_boat_photos WHERE boat_id=? AND event_id IS NULL ORDER BY id ASC LIMIT 1',[$boat])->fetchColumn();
+    return $id?(int)$id:null;
+}
+function boat_avatar(PDO $db,int $boat,string $name): string {
+    $id=boat_profile_id($db,$boat);
+    if ($id) {
+        $url='/aluno/?view=photo&id='.$id;
+        return '<a class="boat-avatar" href="'.esc($url).'" target="_blank" rel="noopener" aria-label="Ampliar foto de '.esc($name).'"><img src="'.esc($url).'" alt="Foto de perfil de '.esc($name).'" loading="lazy" decoding="async"></a>';
+    }
+    return '<div class="boat-avatar boat-avatar-empty" aria-label="Embarcação sem foto de perfil"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M12 3l6 9h-6M10 6 5 13h5M3 17h18l-3 4H6z"/></svg></div>';
+}
+function boat_profile_select(PDO $db,int $boat): string {
+    $photos=query($db,'SELECT id FROM portal_boat_photos WHERE boat_id=? AND event_id IS NULL ORDER BY id ASC',[$boat])->fetchAll();
+    if (!$photos) return '';
+    $current=boat_profile_id($db,$boat);
+    $out='<div class="profile-picker">';
+    foreach ($photos as $photo) {
+        $id=(int)$photo['id'];
+        $out.='<form method="post">'.csrf().'<input type="hidden" name="action" value="select_boat_profile"><input type="hidden" name="boat_id" value="'.$boat.'"><input type="hidden" name="photo_id" value="'.$id.'"><button type="submit" class="profile-choice'.($id===$current?' profile-active':'').'" '.($id===$current?'disabled':'').'><img src="/aluno/?view=photo&amp;id='.$id.'" alt="Foto da galeria" loading="lazy"><span>'.($id===$current?'Foto de perfil':'Usar como perfil').'</span></button></form>';
+    }
+    return $out.'</div>';
 }
 function condition_label(?string $code): string {
     return ['ok'=>'Embarcação OK','attention'=>'Precisa de atenção','damaged'=>'Avariada'][$code??''] ?? 'Sem avaliação';
@@ -96,10 +134,10 @@ function condition_current(PDO $db,int $boat): string {
 function photo_field(string $label='Fotos (opcional)'): string {
     return '<label class="wide photo-field">'.esc($label).'<input type="file" name="photos[]" accept="image/jpeg,image/png,image/webp" multiple><span>Até 5 fotos por registro, 5 MB por foto. JPG, PNG ou WebP.</span></label>';
 }
-function photo_list(): array {
-    $f=$_FILES['photos']??null;
+function photo_list(string $field='photos',int $max=5): array {
+    $f=$_FILES[$field]??null;
     if ($f===null) return [];
-    if (!is_array($f['error']??null) || count($f['error'])>5) throw new InvalidArgumentException('Selecione até 5 fotos por vez.');
+    if (!is_array($f['error']??null) || count($f['error'])>$max) throw new InvalidArgumentException('Selecione até '.$max.' foto(s) por vez.');
     $result=[];
     foreach ($f['error'] as $i=>$err) {
         if ($err===UPLOAD_ERR_NO_FILE) continue;
@@ -116,8 +154,9 @@ function photo_list(): array {
     }
     return $result;
 }
-function store_photos(PDO $db,string $private,int $boat,?int $event,array $photos,array &$created): void {
-    if (!$photos) return;
+function store_photos(PDO $db,string $private,int $boat,?int $event,array $photos,array &$created): array {
+    if (!$photos) return [];
+    $ids=[];
     $dir=$private.'/boat-photos';
     if (!is_dir($dir) && !@mkdir($dir,0700,true) && !is_dir($dir)) throw new RuntimeException('Pasta privada de fotos indisponível.');
     foreach ($photos as $photo) {
@@ -127,7 +166,9 @@ function store_photos(PDO $db,string $private,int $boat,?int $event,array $photo
         $created[]=$path;
         @chmod($path,0600);
         query($db,'INSERT INTO portal_boat_photos(boat_id,event_id,stored_name,mime,file_size) VALUES(?,?,?,?,?)',[$boat,$event,$name,$photo['mime'],$photo['size']]);
+        $ids[]=(int)$db->lastInsertId();
     }
+    return $ids;
 }
 function boat_transaction(PDO $db,callable $work): void {
     $created=[];
@@ -239,7 +280,7 @@ if ($user['must_change'] || $view==='password') {
     if (isset($_GET['asset']) || in_array($view,['state','photo'],true)) { http_response_code(403); exit; }
     page_start('Alterar senha',$user); echo '<section class="card narrow"><h1>Alterar senha</h1><p>'.($user['must_change']?'Por segurança, troque a senha temporária antes de continuar.':'Defina uma nova senha para sua conta.').'</p><form method="post" action="/aluno/?view=password">'.csrf().'<input type="hidden" name="action" value="password"><label>Senha atual<input type="password" name="current" autocomplete="current-password" required maxlength="72"></label><label>Nova senha<input type="password" name="new" autocomplete="new-password" required minlength="12" maxlength="72"></label><label>Confirme a nova senha<input type="password" name="confirm" autocomplete="new-password" required minlength="12" maxlength="72"></label><button>Salvar senha</button></form></section>'; page_end(); exit;
 }
-if (in_array($user['role'],['admin','owner'],true) && ($view==='boats' || $view==='photo' || $user['role']==='owner' || in_array($action,['create_boat','add_event','add_boat_photos'],true))) {
+if (in_array($user['role'],['admin','owner'],true) && ($view==='boats' || $view==='photo' || $user['role']==='owner' || in_array($action,['create_boat','add_event','add_boat_photos','upload_boat_profile','select_boat_profile'],true))) {
     try { boat_media_schema($db); }
     catch (Throwable $e) { error_log('Sealake: falha na atualização da galeria'); http_response_code(503); exit('O módulo de embarcações está temporariamente indisponível.'); }
 }
@@ -308,14 +349,32 @@ if ($isPost) {
                 $name=field('boat_name'); $reg=field('registration'); $model=field('model');
                 if (!$name || strlen($name)>120 || strlen($reg)>100 || strlen($model)>120) throw new InvalidArgumentException('Confira os dados da embarcação.');
                 $photos=photo_list();
-                boat_transaction($db,function(array &$created) use($db,$private,$owner,$name,$reg,$model,$photos) {
+                $profile=photo_list('profile_photo',1);
+                boat_transaction($db,function(array &$created) use($db,$private,$owner,$name,$reg,$model,$photos,$profile) {
                     query($db,'INSERT INTO portal_boats(owner_id,name,registration,model) VALUES(?,?,?,?)',[$owner,$name,$reg,$model]);
-                    store_photos($db,$private,(int)$db->lastInsertId(),null,$photos,$created);
+                    $boat=(int)$db->lastInsertId();
+                    $ids=store_photos($db,$private,$boat,null,$profile,$created);
+                    if ($ids) set_boat_profile($db,$boat,$ids[0]);
+                    store_photos($db,$private,$boat,null,$photos,$created);
                 });
                 flash('Embarcação cadastrada com sucesso.');
             } else {
                 query($db,'UPDATE portal_boats SET owner_id=? WHERE id=?',[$owner,(int)($_POST['boat_id']??0)]); flash('Vínculo da embarcação atualizado.');
             }
+        } elseif ($action==='upload_boat_profile' || $action==='select_boat_profile') {
+            $boat=(int)($_POST['boat_id']??0);
+            if (!query($db,'SELECT id FROM portal_boats WHERE id=?',[$boat])->fetch()) throw new InvalidArgumentException('Embarcação inválida.');
+            if ($action==='upload_boat_profile') {
+                $profile=photo_list('profile_photo',1);
+                if (!$profile) throw new InvalidArgumentException('Selecione uma foto de perfil.');
+                boat_transaction($db,function(array &$created) use($db,$private,$boat,$profile) {
+                    $ids=store_photos($db,$private,$boat,null,$profile,$created);
+                    set_boat_profile($db,$boat,$ids[0]);
+                });
+            } else {
+                set_boat_profile($db,$boat,(int)($_POST['photo_id']??0));
+            }
+            flash('Foto de perfil atualizada.');
         } elseif ($action==='add_boat_photos') {
             $boat=(int)($_POST['boat_id']??0);
             if (!query($db,'SELECT id FROM portal_boats WHERE id=?',[$boat])->fetch()) throw new InvalidArgumentException('Embarcação inválida.');
@@ -339,8 +398,8 @@ if ($isPost) {
             });
             flash('Histórico salvo, incluindo condição e fotos selecionadas.');
         } else { http_response_code(400); exit('Ação inválida.'); }
-    } catch (InvalidArgumentException $e) { failure($e->getMessage()); } catch (Throwable $e) { error_log('Sealake: operação administrativa não concluída'); failure(in_array($action,['create_boat','transfer_boat','add_event','add_boat_photos'],true)?'Não foi possível salvar a embarcação ou suas fotos. Tente novamente com arquivos menores.':'Não foi possível salvar. Verifique se o e-mail já está cadastrado.'); }
-    redirect('/aluno/'.(in_array($action,['create_boat','transfer_boat','add_event','add_boat_photos'],true)?'?view=boats':''));
+    } catch (InvalidArgumentException $e) { failure($e->getMessage()); } catch (Throwable $e) { error_log('Sealake: operação administrativa não concluída'); failure(in_array($action,['create_boat','transfer_boat','add_event','add_boat_photos','upload_boat_profile','select_boat_profile'],true)?'Não foi possível salvar a embarcação ou suas fotos. Tente novamente com arquivos menores.':'Não foi possível salvar. Verifique se o e-mail já está cadastrado.'); }
+    redirect('/aluno/'.(in_array($action,['create_boat','transfer_boat','add_event','add_boat_photos','upload_boat_profile','select_boat_profile'],true)?'?view=boats':''));
 }
 if ($user['role']==='student' || ($user['role']==='admin' && $view==='student')) {
     $state=[];
@@ -374,7 +433,7 @@ if ($user['role']==='owner') {
     if (!$boats) echo '<section class="card"><h2>Nenhuma embarcação vinculada</h2><p>A equipe Sealake fará o vínculo da sua embarcação.</p></section>';
     foreach ($boats as $boat) {
         $id=(int)$boat['id'];
-        echo '<section class="card boat-card"><div class="boat-header"><div><h2>'.esc($boat['name']).'</h2><p>'.esc($boat['model'].' '.$boat['registration']).'</p></div>'.condition_current($db,$id).'</div><h3>Galeria da embarcação</h3>';
+        echo '<section class="card boat-card"><div class="boat-header"><div class="boat-identity">'.boat_avatar($db,$id,$boat['name']).'<div><h2>'.esc($boat['name']).'</h2><p>'.esc($boat['model'].' '.$boat['registration']).'</p></div></div>'.condition_current($db,$id).'</div><h3>Galeria da embarcação</h3>';
         photo_gallery($db,$id);
         echo '<h3>Histórico de manutenção e acompanhamento</h3>';
         show_events($db,$id);
@@ -388,12 +447,14 @@ echo '<h1>Administração Sealake</h1><p>Gerencie os acessos e o acompanhamento 
 if ($view==='boats') {
     $owners=query($db,"SELECT id,name,email FROM portal_users WHERE role='owner' AND active=1 ORDER BY name")->fetchAll();
     function options(array $owners, int $selected=0): string { $out='<option value="">Selecione</option>'; foreach ($owners as $o) $out.='<option value="'.(int)$o['id'].'" '.((int)$o['id']===$selected?'selected':'').'>'.esc($o['name'].' — '.$o['email']).'</option>'; return $out; }
-    echo '<section class="card"><h2>Cadastrar embarcação</h2><form method="post" class="grid-form" enctype="multipart/form-data">'.csrf().'<input type="hidden" name="action" value="create_boat"><label>Proprietário<select name="owner_id" required>'.options($owners).'</select></label><label>Nome<input name="boat_name" required maxlength="120"></label><label>Modelo<input name="model" maxlength="120"></label><label>Inscrição<input name="registration" maxlength="100"></label>'.photo_field('Fotos da embarcação (opcional)').'<button>Cadastrar embarcação</button></form></section>';
+    echo '<section class="card"><h2>Cadastrar embarcação</h2><form method="post" class="grid-form" enctype="multipart/form-data">'.csrf().'<input type="hidden" name="action" value="create_boat"><label>Proprietário<select name="owner_id" required>'.options($owners).'</select></label><label>Nome<input name="boat_name" required maxlength="120"></label><label>Modelo<input name="model" maxlength="120"></label><label>Inscrição<input name="registration" maxlength="100"></label>'.boat_profile_field().photo_field('Outras fotos da galeria (opcional)').'<button>Cadastrar embarcação</button></form></section>';
     $boats=query($db,'SELECT b.*,u.name owner_name FROM portal_boats b JOIN portal_users u ON u.id=b.owner_id ORDER BY b.name')->fetchAll();
     foreach ($boats as $b) {
         $id=(int)$b['id'];
-        echo '<section class="card boat-card"><div class="boat-header"><div><h2>'.esc($b['name']).'</h2><p>Proprietário: '.esc($b['owner_name']).' · '.esc($b['model'].' '.$b['registration']).'</p></div>'.condition_current($db,$id).'</div>';
-        echo '<h3>Galeria da embarcação</h3>';
+        echo '<section class="card boat-card"><div class="boat-header"><div class="boat-identity">'.boat_avatar($db,$id,$b['name']).'<div><h2>'.esc($b['name']).'</h2><p>Proprietário: '.esc($b['owner_name']).' · '.esc($b['model'].' '.$b['registration']).'</p></div></div>'.condition_current($db,$id).'</div>';
+        echo '<details class="profile-details"><summary>Alterar foto de perfil</summary><form method="post" enctype="multipart/form-data" class="photo-form">'.csrf().'<input type="hidden" name="action" value="upload_boat_profile"><input type="hidden" name="boat_id" value="'.$id.'">'.boat_profile_field('Enviar outra foto de perfil').'<button>Salvar foto de perfil</button></form>';
+        echo boat_profile_select($db,$id);
+        echo '</details><h3>Galeria da embarcação</h3>';
         photo_gallery($db,$id);
         echo '<form method="post" enctype="multipart/form-data" class="photo-form">'.csrf().'<input type="hidden" name="action" value="add_boat_photos"><input type="hidden" name="boat_id" value="'.$id.'">'.photo_field('Adicionar fotos à galeria').'<button>Adicionar fotos</button></form>';
         echo '<details><summary>Alterar proprietário</summary><form method="post">'.csrf().'<input type="hidden" name="action" value="transfer_boat"><input type="hidden" name="boat_id" value="'.$id.'"><label>Novo proprietário<select name="owner_id" required>'.options($owners,(int)$b['owner_id']).'</select></label><button>Salvar vínculo</button></form></details>';
