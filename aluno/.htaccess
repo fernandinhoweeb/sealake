@@ -1,0 +1,7 @@
+DirectoryIndex index.php
+RewriteEngine On
+RewriteRule ^index\.html$ /aluno/ [R=302,L]
+RewriteRule ^(portal\.js|banco-questoes\.js)$ index.php?asset=$1 [L]
+<Files "index.html">
+    Require all denied
+</Files>

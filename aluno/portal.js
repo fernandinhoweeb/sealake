@@ -1,7 +1,10 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const titles={home:'Meu painel',guia:'Inscrição na Marinha',quiz:'Simulados',materiais:'Materiais de estudo',suporte:'Despachante náutica'};
-function read(key, fallback){try{const v=JSON.parse(localStorage.getItem(key));return v??fallback}catch{return fallback}}
-function save(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch{}}
+const account=window.sealakeAccount||null;
+let syncQueue=Promise.resolve();
+function read(key,fallback){if(account)return account.state[key]??fallback;try{const v=JSON.parse(localStorage.getItem(key));return v??fallback}catch{return fallback}}
+function showSyncError(){if(document.getElementById('syncWarning'))return;const el=document.createElement('div');el.id='syncWarning';el.setAttribute('role','alert');el.textContent='Não foi possível sincronizar seu progresso. Verifique sua conexão e entre novamente se necessário.';el.style.cssText='background:#fff3cf;color:#614813;padding:10px;border-radius:6px;margin:12px 0';document.querySelector('.content')?.prepend(el)}
+function save(key,value){if(!account){try{localStorage.setItem(key,JSON.stringify(value))}catch{}return}account.state[key]=value;const body=JSON.stringify({key,value});syncQueue=syncQueue.catch(()=>{}).then(async()=>{try{const r=await fetch('/aluno/?view=state',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':account.csrf},body,credentials:'same-origin',keepalive:body.length<20000});if(!r.ok)throw Error('Falha de gravação');document.getElementById('syncWarning')?.remove()}catch{showSyncError()}})}
 let checks=read('sealake.checks.v1',[]), history=read('sealake.history.v1',[]);
 if(!Array.isArray(checks))checks=[];if(!Array.isArray(history))history=[];
 function metrics(){const count=checks.filter(Boolean).length;$('#metricChecklist').textContent=count+'/5';$('#checkText').textContent=count+' de 5 concluídas';$('#checkBar').style.width=(count/5*100)+'%';const tests=history.filter(h=>h.mode!=='review');$('#metricTests').textContent=tests.length;$('#metricScore').textContent=tests.length?Math.max(...tests.map(h=>h.percent)).toLocaleString('pt-BR')+'%':'—'}
@@ -185,7 +188,7 @@ function saveDraft(){
   if(!attempt||attempt.finished)return;
   save(DRAFT,{mode:attempt.mode,deadline:attempt.deadline,index:attempt.index,questionIds:attempt.questions.map(q=>q.id),options:attempt.questions.map(q=>q.options),answers:attempt.answers.map(a=>a?.selected??null)});
 }
-function clearDraft(){try{localStorage.removeItem(DRAFT)}catch{}}
+function clearDraft(){if(account){save(DRAFT,null);return}try{localStorage.removeItem(DRAFT)}catch{}}
 function clearTimer(){if(timer!==null){clearInterval(timer);timer=null}}
 function openAttempt(){
   $('#quizMenu').classList.add('hide');$('#quizEnd').classList.add('hide');$('#quizRun').classList.remove('hide');renderQuestion();clearTimer();
